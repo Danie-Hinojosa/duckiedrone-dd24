@@ -64,6 +64,91 @@ Visualization Manager:
       Transport Hint: compressed
       Normalize Range: true
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: AprilTags
+      Enabled: true
+      Namespaces:
+        tags: true
+        tag_ids: true
+      Topic:
+        Value: /dd24/tag_markers
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    - Class: rviz_default_plugins/Pose
+      Name: Tag pose (raw)
+      Enabled: true
+      Topic:
+        Value: /dd24/tag_pose
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Shape: Axes
+      Axes Length: 0.15
+      Axes Radius: 0.01
+      Value: true
+    - Class: rviz_default_plugins/Pose
+      Name: Tag estimate (Kalman)
+      Enabled: true
+      Topic:
+        Value: /dd24/hpos/estimate
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Shape: Arrow
+      Color: 0; 200; 255
+      Alpha: 1
+      Shaft Length: 0.2
+      Shaft Radius: 0.015
+      Head Length: 0.06
+      Head Radius: 0.035
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Path (tags)
+      Enabled: true
+      Topic:
+        Value: /dd24/hpos/path
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Lines
+      Color: 0; 200; 255
+      Alpha: 1
+      Buffer Length: 1
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Path (PX4)
+      Enabled: true
+      Topic:
+        Value: /dd24/px4_path
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Lines
+      Color: 255; 200; 0
+      Alpha: 1
+      Buffer Length: 1
+      Value: true
+    - Class: rviz_default_plugins/PointStamped
+      Name: Hold point
+      Enabled: true
+      Topic:
+        Value: /dd24/hpos/reference
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 0; 255; 0
+      Alpha: 1
+      Radius: 0.04
+      History Length: 1
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

@@ -25,7 +25,7 @@ import time
 
 import rclpy
 from rclpy.qos import qos_profile_sensor_data
-from geometry_msgs.msg import PoseStamped, Quaternion, TwistStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, Quaternion, TwistStamped
 from mavros_msgs.msg import AttitudeTarget, RCOut, State
 from mavros_msgs.srv import CommandBool, CommandLong, SetMode
 from rcl_interfaces.srv import GetParameters
@@ -91,6 +91,14 @@ class HoverTest:
             self.hc = HorizontalController(mode=args.hpos_mode, kp=args.hpos_kp, kd=args.hpos_kd,
                                            ki=args.hpos_ki, max_tilt_deg=args.max_tilt)
             self.n.create_subscription(PoseStamped, args.tag_topic, self._on_tag, 10)
+            # for RViz (frame "tags"): Kalman estimate, its trajectory and the hold point
+            from nav_msgs.msg import Path
+            self.viz_est = self.n.create_publisher(PoseStamped, "/dd24/hpos/estimate", 10)
+            self.viz_path_pub = self.n.create_publisher(Path, "/dd24/hpos/path", 1)
+            self.viz_ref = self.n.create_publisher(PointStamped, "/dd24/hpos/reference", 1)
+            self.viz_path = Path()
+            self.viz_path.header.frame_id = "tags"
+            self.viz_t = 0.0
         self.pub = self.n.create_publisher(AttitudeTarget, "/mavros/setpoint_raw/attitude", 10)
         self.arm_cli = self.n.create_client(CommandBool, "/mavros/cmd/arming")
         self.mode_cli = self.n.create_client(SetMode, "/mavros/set_mode")
@@ -111,6 +119,29 @@ class HoverTest:
         yaw_tags = math.atan2(2 * (o.w * o.z + o.x * o.y), 1 - 2 * (o.y * o.y + o.z * o.z))
         _, _, yaw_px4 = rpy_from_quaternion(self.imu.orientation)
         self.hc.on_tag(time.monotonic(), m.pose.position.x, m.pose.position.y, yaw_tags, yaw_px4)
+
+    def publish_viz(self, now, h):
+        """Horizontal estimate for RViz, at 10 Hz. Only while the Kalman filter has tag data."""
+        if now - self.viz_t < 0.1 or not all(k.ready for k in self.hc.kf):
+            return
+        self.viz_t = now
+        (px, py), _ = self.hc.state()
+        m = PoseStamped()
+        m.header.stamp = self.n.get_clock().now().to_msg()
+        m.header.frame_id = "tags"
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = float(px), float(py), float(h)
+        yaw = self.hc.heading or 0.0
+        m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        self.viz_est.publish(m)
+        self.viz_path.header.stamp = m.header.stamp
+        self.viz_path.poses.append(m)
+        del self.viz_path.poses[:-3000]
+        self.viz_path_pub.publish(self.viz_path)
+        if self.hc.ref is not None:
+            r = PointStamped()
+            r.header = m.header
+            r.point.x, r.point.y, r.point.z = float(self.hc.ref[0]), float(self.hc.ref[1]), float(self.a.height)
+            self.viz_ref.publish(r)
 
     def accel_world(self):
         """Acceleration without gravity in the PX4 ENU frame, from the IMU."""
@@ -464,6 +495,8 @@ class HoverTest:
                 # test bias (simulates bad leveling/center of gravity; 0 in real flight)
                 self.publish(thrust, yaw0, roll_c + math.radians(a.test_roll_bias),
                              pitch_c + math.radians(a.test_pitch_bias))
+            if self.hc is not None:
+                self.publish_viz(now, h)
             self.log.writerow([f"{now - t0:.3f}", phase, f"{h_ref:.3f}", f"{h:.3f}", f"{self.vz:.3f}",
                                f"{err:.3f}", f"{self.integral:.3f}", f"{thrust:.3f}",
                                f"{math.degrees(roll):.1f}", f"{math.degrees(pitch):.1f}",

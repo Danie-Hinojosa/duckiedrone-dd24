@@ -8,6 +8,7 @@ the camera's mounting position on the drone, computes the base_link pose in the 
 
 Publishes:
   /dd24/tag_pose (geometry_msgs/PoseStamped, frame_id = tags)
+  /dd24/tag_markers (visualization_msgs/MarkerArray, frame_id = tags): the tag map, for RViz
   /dd24/tag_debug (sensor_msgs/Image, optional): image with the detected tags drawn
 """
 import math
@@ -19,6 +20,7 @@ from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Image
+from visualization_msgs.msg import Marker, MarkerArray
 
 # Default map: the grid from the PDF (x forward, y left, 0.4 m spacing)
 DEFAULT_MAP = {0: (0.8, 0.4), 1: (0.8, 0.0), 2: (0.8, -0.4), 3: (0.4, 0.4), 4: (0.4, 0.0), 5: (0.4, -0.4),
@@ -85,10 +87,40 @@ class TagLocalizer(Node):
 
         self.pub = self.create_publisher(PoseStamped, "/dd24/tag_pose", 10)
         self.dbg = self.create_publisher(Image, "/dd24/tag_debug", 1) if self.publish_debug else None
+        self.markers = self.make_markers()
+        self.marker_pub = self.create_publisher(MarkerArray, "/dd24/tag_markers", 1)
+        self.create_timer(1.0, lambda: self.marker_pub.publish(self.markers))
         msg_type = CompressedImage if self.compressed else Image
         self.create_subscription(msg_type, self.image_topic, self.on_image, qos_profile_sensor_data)
         self.n_frames = 0
         self.get_logger().info(f"{len(self.tag_map)} tags in map, size {self.tag_size} m, image {self.image_topic}")
+
+    def make_markers(self):
+        """A thin black square and the ID of each tag in the map (frame "tags")."""
+        arr = MarkerArray()
+        for i, (tid, T) in enumerate(sorted(self.tag_map.items())):
+            q = quat_from_R(T[:3, :3])
+            for kind in (Marker.CUBE, Marker.TEXT_VIEW_FACING):
+                m = Marker()
+                m.header.frame_id = "tags"
+                m.ns = "tags" if kind == Marker.CUBE else "tag_ids"
+                m.id = i
+                m.type = kind
+                m.pose.position.x, m.pose.position.y = float(T[0, 3]), float(T[1, 3])
+                m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = q
+                if kind == Marker.CUBE:
+                    m.pose.position.z = 0.001
+                    m.scale.x = m.scale.y = self.tag_size
+                    m.scale.z = 0.002
+                    m.color.r = m.color.g = m.color.b = 0.05
+                else:
+                    m.pose.position.z = 0.05
+                    m.scale.z = 0.06
+                    m.text = str(tid)
+                    m.color.r = m.color.g = m.color.b = 1.0
+                m.color.a = 1.0
+                arr.markers.append(m)
+        return arr
 
     def to_gray(self, msg):
         if self.compressed:

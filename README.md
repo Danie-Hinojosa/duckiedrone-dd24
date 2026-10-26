@@ -161,6 +161,24 @@ ros2 launch duckiedrone_dd24 sim.launch.py gui:=false
 ros2 run duckiedrone_dd24 hover_test --height 1.0 --hold 20 --hold-position
 ```
 
+To watch it in RViz, launch the simulation with `rviz:=true` (or, with the real drone,
+`drone_rviz.launch.py`). Besides the model and the ToF, RViz shows:
+
+| Display | Topic | What it is |
+|---|---|---|
+| AprilTags | `/dd24/tag_markers` | the tag map on the floor, with each ID |
+| Tag pose (raw) | `/dd24/tag_pose` | each pose `tag_localizer` computes |
+| Tag estimate (Kalman) | `/dd24/hpos/estimate` | the position `hover_test` controls with |
+| Path (tags) | `/dd24/hpos/path` | trajectory of that estimate (blue) |
+| Path (PX4) | `/dd24/px4_path` | trajectory of the PX4 EKF pose (yellow) |
+| Hold point | `/dd24/hpos/reference` | the point it is trying to hold, at the target height |
+| Camera | `/dd24/tag_debug` in simulation | camera image with the detected tags drawn |
+
+The tag poses are in a `tags` frame and PX4 uses `map`. `drone_state_bridge` places `tags`
+inside `map` once, from the first 15 tag poses in the air, so after that any gap between the
+drone model and the blue trajectory is drift between the PX4 estimate and the tags. The `hpos`
+topics only exist while `hover_test` runs with `--hold-position`.
+
 The hold point is the first position the tags give once the drone is in the air: from the
 ground the camera sees them at too shallow an angle to detect them. If no tag is in view yet at
 40 cm, the drone comes back down, and it does the same if it loses them for more than 3 s while

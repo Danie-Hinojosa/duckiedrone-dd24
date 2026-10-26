@@ -8,6 +8,7 @@ With the simulation running, the same drone nodes work on the laptop, for exampl
     ros2 run duckiedrone_dd24 hover_test --height 0.4 --hold 5
 """
 import os
+import tempfile
 import shutil
 
 from ament_index_python.packages import get_package_share_directory
@@ -45,6 +46,20 @@ def start_px4(context):
     }
     px4 = ExecuteProcess(cmd=[px4_bin, "-d"], cwd=px4_dir, additional_env=env, output="screen", name="px4_sitl")
     return [gz, TimerAction(period=5.0, actions=[px4])]
+
+
+def start_rviz(context):
+    """RViz with the drone config, but the camera panel shows the tag_localizer debug image
+    (the simulated camera is not on the real drone's topic and has no compressed transport)."""
+    share = get_package_share_directory("duckiedrone_dd24")
+    with open(os.path.join(share, "rviz", "dd24.rviz")) as f:
+        cfg = f.read()
+    cfg = cfg.replace("/duckiedrone01/camera_node/image", "/dd24/tag_debug").replace(
+        "Transport Hint: compressed", "Transport Hint: raw")
+    path = os.path.join(tempfile.gettempdir(), "dd24_sim.rviz")
+    with open(path, "w") as f:
+        f.write(cfg)
+    return [Node(package="rviz2", executable="rviz2", arguments=["-d", path, "-f", "map"])]
 
 
 def start_mavros(context):
@@ -103,7 +118,5 @@ def generate_launch_description():
              parameters=[{"robot_description": urdf}], condition=IfCondition(LaunchConfiguration("rviz"))),
         Node(package="duckiedrone_dd24", executable="drone_state_bridge",
              parameters=[{"demo": False, "vehicle": vehicle}], condition=IfCondition(LaunchConfiguration("rviz"))),
-        Node(package="rviz2", executable="rviz2",
-             arguments=["-d", os.path.join(share, "rviz", "dd24.rviz"), "-f", "map"],
-             condition=IfCondition(LaunchConfiguration("rviz"))),
+        OpaqueFunction(function=start_rviz, condition=IfCondition(LaunchConfiguration("rviz"))),
     ])
