@@ -16,3 +16,11 @@ privado/
 
 # CycloneDDS log, created wherever ROS 2 is run
 cyclonedds.log
+
+# Fisheye calibration leftovers. The raw captures are ~11 MB of photographs of
+# the lab, and the printable sheets and the undistortion preview are regenerated
+# in seconds by the scripts in tools/calibration/. The result worth keeping is the
+# fitted model, tools/calibration/fisheye.yaml, which is tracked.
+tools/calibration/views/
+tools/calibration/*.pdf
+tools/calibration/*.png
