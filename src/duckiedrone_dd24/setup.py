@@ -33,6 +33,7 @@ setup(
     entry_points={
         'console_scripts': [
             'hover_test = duckiedrone_dd24.hover_test:main',
+            'lateral_tof = duckiedrone_dd24.lateral_tof:main',
             'motor_monitor = duckiedrone_dd24.motor_monitor:main',
             'drone_state_bridge = duckiedrone_dd24.drone_state_bridge:main',
             'scan_to_range = duckiedrone_dd24.scan_to_range:main',
