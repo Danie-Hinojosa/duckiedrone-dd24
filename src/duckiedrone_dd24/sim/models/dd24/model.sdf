@@ -120,7 +120,7 @@
       <!-- OV5647 camera with 160° fisheye, tilted 50° down (camera_link from the URDF), 15 fps.
            Equidistant lens: r = f * theta, with f = 640 / 2.7925 = 229.2 px. -->
       <sensor name="camera" type="wideanglecamera">
-        <pose>0.1277 0 0.0082 0 0.8779 0</pose>
+        <pose>0.1277 0 0.0082 0 0.7853981634 0</pose>
         <always_on>1</always_on>
         <update_rate>15</update_rate>
         <topic>dd24/camera/image</topic>

@@ -209,7 +209,7 @@
   </link>
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/><child link="camera_link"/>
-    <origin xyz="0.1277 0 0.0082" rpy="0 0.8779 0"/>
+    <origin xyz="0.1277 0 0.0082" rpy="0 0.7853981634 0"/>
   </joint>
   <link name="camera_optical_frame"/>
   <joint name="camera_optical_joint" type="fixed">
