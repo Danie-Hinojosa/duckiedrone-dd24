@@ -38,6 +38,12 @@ STEP_M = 0.03       # jump between ToF readings (~30 Hz) treated as a step in th
 STEP_MAX_OFFSET = 0.30  # maximum accumulated compensation [m]
 CRASH_TILT_DEG = 45.0   # crash/flip tilt: immediate forced disarm in any phase
 LAND_TILT_DEG = 25.0    # near the floor (descend/disarm), tilt that means it is tipping over
+LOOP_SLOW_S = 0.15      # a loop iteration this slow (vs 1/RATE_HZ=0.02 s) means the companion
+                        # cannot keep up; sustained, it aborts. Matters when the localiser shares
+                        # the Pi, where CPU contention is the way the loop degrades.
+WATCHDOG_STALL_S = 0.6  # if the main loop has not ticked for this long it is hung, not just slow;
+                        # an independent thread force-disarms. Generous vs the 0.02 s loop period
+                        # so normal jitter never trips it.
 ACCEL_REF = 0.5     # [m/s^2] reference deceleration when approaching the target height
 TOF_TOPIC = "/duckiedrone01/bottom_tof_driver_node/range"
 
@@ -107,6 +113,16 @@ class HoverTest:
         self.integral = 0.0
         self.thrust = 0.0
         self.log = None
+        # Independent watchdog state. The in-loop aborts cannot fire if the loop
+        # itself hangs, which is the failure mode CPU contention introduces once
+        # the localiser shares the Pi. A separate node and thread force-disarm if
+        # the loop stops ticking. _last_tick starts at 0 so it never fires before
+        # the loop has run.
+        self._last_tick = 0.0
+        self._wd_stop = False
+        self._wd_fired = False
+        self._wd_thread = None
+        self._wd_node = None
 
     # --- callbacks -------------------------------------------------------------------------
     def _on_state(self, m): self.state = m
@@ -183,6 +199,48 @@ class HoverTest:
             self.rng_t = now
 
     # --- helpers ---------------------------------------------------------------------------
+    def start_watchdog(self):
+        """Arm an independent watchdog: a separate node spun in its own thread that
+        force-disarms if the main loop stops heartbeating. It is independent so a
+        hang in the main loop cannot take it down with it."""
+        import threading
+        from rclpy.executors import SingleThreadedExecutor
+        self._wd_node = rclpy.create_node("hover_watchdog")
+        self._wd_disarm = self._wd_node.create_client(CommandLong, "/mavros/cmd/command")
+        self._wd_exec = SingleThreadedExecutor()
+        self._wd_exec.add_node(self._wd_node)
+        self._last_tick = time.monotonic()
+        self._wd_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._wd_thread.start()
+
+    def _watchdog_loop(self):
+        while not self._wd_stop and rclpy.ok():
+            self._wd_exec.spin_once(timeout_sec=0.1)
+            now = time.monotonic()
+            st = self.state
+            if (not self._wd_fired and st is not None and st.armed
+                    and self._last_tick > 0 and now - self._last_tick > WATCHDOG_STALL_S):
+                self._wd_fired = True
+                print(f"\nWATCHDOG: main loop stalled {now - self._last_tick:.2f} s "
+                      "-> force disarm", flush=True)
+                self._wd_disarm.call_async(
+                    CommandLong.Request(command=400, param1=0.0, param2=21196.0))
+                end = time.monotonic() + 1.0   # keep spinning so the request goes out
+                while time.monotonic() < end:
+                    self._wd_exec.spin_once(timeout_sec=0.1)
+
+    def stop_watchdog(self):
+        self._wd_stop = True
+        if self._wd_thread is not None:
+            self._wd_thread.join(timeout=1.5)
+        if self._wd_node is not None:
+            try:
+                self._wd_exec.remove_node(self._wd_node)
+                self._wd_node.destroy_node()
+            except Exception:
+                pass
+            self._wd_node = None
+
     def spin_for(self, seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -307,10 +365,16 @@ class HoverTest:
         force_sent = False
         h_base = 0.0      # height where the takeoff ramp starts
         lift_ticks = 0
+        last_loop = time.monotonic()
+        slow_ticks = 0
+        self.start_watchdog()
 
         while rclpy.ok():
             next_tick += dt
             now = time.monotonic()
+            loop_dt = now - last_loop
+            last_loop = now
+            self._last_tick = now     # heartbeat for the independent watchdog thread
             st = self.state
             h, roll, pitch = self.height()
             h_raw = self.height_raw()
@@ -333,6 +397,10 @@ class HoverTest:
                 force_sent = True
                 phase, t_phase = "disarm", now
 
+            # A loop iteration far slower than the period means the companion is not keeping up.
+            # Count consecutive slow ticks so one scheduling hiccup does not abort a good flight.
+            slow_ticks = slow_ticks + 1 if (airborne and loop_dt > LOOP_SLOW_S) else 0
+
             # --- abort conditions -> descend ---
             if phase in ("find_hover", "takeoff", "hold"):
                 reason = None
@@ -340,6 +408,8 @@ class HoverTest:
                     reason = "user interrupt"
                 elif now - self.rng_t > 0.3:
                     reason = "no ToF data"
+                elif slow_ticks >= 3:
+                    reason = f"control loop too slow ({loop_dt * 1000:.0f} ms; companion overloaded)"
                 elif h > a.height + 0.6:
                     reason = f"height too high ({h:.2f} m)"
                 elif tilt > math.radians(35):
@@ -487,8 +557,9 @@ class HoverTest:
                     roll_c, pitch_c, hinfo = self.hc.control(now, dt, integrate=(phase == "hold" or (phase == "takeoff" and h_raw > 0.3)))
                     if phase == "hold" and not self.hc.tags_ok(now):
                         t_lost = t_lost or now
-                        if now - t_lost > 3.0:
-                            print("ABORT: lost the AprilTags for more than 3 s -> descending")
+                        if now - t_lost > a.tag_loss_timeout:
+                            print(f"ABORT: lost the AprilTags for more than {a.tag_loss_timeout:.1f} s "
+                                  "-> descending (no horizontal reference)")
                             phase, t_phase = "descend", now
                     else:
                         t_lost = None
@@ -507,6 +578,7 @@ class HoverTest:
                                  if self.hc is not None else []))
             while time.monotonic() < next_tick:
                 rclpy.spin_once(self.n, timeout_sec=max(0.0, next_tick - time.monotonic()))
+        self.stop_watchdog()
         self.log_file.close()
         if self.terrain_steps:
             print(f"Floor steps compensated during the flight: {self.terrain_steps}")
@@ -545,6 +617,8 @@ def main():
     p.add_argument("--hpos-kd", type=float, default=2.0, help="[1/s] velocity -> acceleration")
     p.add_argument("--hpos-ki", type=float, default=0.5, help="integral (pd mode only)")
     p.add_argument("--max-tilt", type=float, default=10.0, help="[°] maximum tilt of the horizontal controller")
+    p.add_argument("--tag-loss-timeout", type=float, default=1.5,
+                   help="[s] without AprilTags during hold before it lands")
     p.add_argument("--hold-x", type=float, default=float("nan"), help="[m] hold point (nan: takeoff spot)")
     p.add_argument("--hold-y", type=float, default=float("nan"))
     p.add_argument("--tag-topic", default="/dd24/tag_pose")
@@ -579,6 +653,7 @@ def main():
     try:
         return t.run()
     finally:
+        t.stop_watchdog()
         if getattr(t, "log_file", None) and not t.log_file.closed:
             t.log_file.close()
         rclpy.try_shutdown()
