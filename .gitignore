@@ -24,3 +24,9 @@ cyclonedds.log
 tools/calibration/views/
 tools/calibration/*.pdf
 tools/calibration/*.png
+
+# AprilTag session recordings and the horizontal-control bench log: session data
+# produced by tools/flight/, and the camera frames are images of the lab. The
+# tools are tracked; the recordings are not.
+logs/tag_sessions/
+logs/hpos_bench/
