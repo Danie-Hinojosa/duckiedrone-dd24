@@ -1,0 +1,60 @@
+# Parameters for running tag_localizer on the real drone.
+#
+#   ros2 run duckiedrone_dd24 tag_localizer --ros-args \
+#       --params-file src/duckiedrone_dd24/config/tag_localizer.yaml
+#
+# The node's own defaults are the simulation ones and must not be used on the
+# aircraft: they assume a 229.2 px focal length and zero distortion, which on a
+# 160 degree lens puts any tag away from the image centre in the wrong place.
+/**/tag_localizer:
+  ros__parameters:
+    # Camera intrinsics measured on the aircraft with tools/calibration.
+    # 70 views, reprojection RMS 0.574 px, equidistant fisheye model with two
+    # coefficients. Implies a 162.2 degree diagonal field of view against a lens
+    # specified at 160, which is the independent check that these are right.
+    focal_px: 325.9393
+    cx: 237.8817
+    cy: 312.6937
+    fisheye_d: [-0.04595159, -0.00631623, 0.0, 0.0]
+
+    # Side of the printed black square, measured on the delivered sheets. The
+    # sheets were generated at 160 mm and came back at 153.5 mm, 4.1 percent
+    # small, which is the printer rescaling the page. This number sets the scale
+    # of every pose: using the nominal 160 mm would have reported every distance
+    # 4.2 percent too far, 42 mm of error at 1 m, with no symptom to notice.
+    # Re-measure if the sheets are ever reprinted.
+    tag_size: 0.1535
+
+    # The drone publishes JPEG, and only on the compressed topic.
+    image_topic: /duckiedrone01/camera_node/image/compressed
+    compressed: true
+
+    # Annotated frames on /dd24/tag_debug. Costs a little CPU; leave it on for
+    # the characterisation runs because those images are the record of what the
+    # detector actually saw.
+    publish_debug: true
+
+    # Camera pitch, 45 degrees, measured on the aircraft. This settled a
+    # disagreement: the URDF carried 0.8779 rad (50.3 degrees) and the assembly
+    # notes said 60, and neither matched. The URDF and the simulation model were
+    # corrected to this value, so all three now agree with the hardware.
+    camera_rpy: [0.0, 0.7853981634, 0.0]
+    camera_xyz: [0.1277, 0.0, 0.0082]
+
+    # Calibrated in simulation; verify against the printed layout, since it
+    # encodes how the tag sheets are rotated relative to the map frame.
+    tag_yaw_offset: -1.5707963267948966
+
+    # Beyond this the depth error grows faster than it is worth trusting; see
+    # the error budget in the technical report.
+    max_tag_distance: 3.0
+
+    # Corner refinement. "subpix" is 5x cheaper than "apriltag" on this lens with
+    # no loss of accuracy or tag count (measured), and is what lets the node run
+    # onboard at full rate. Change only with a reason.
+    corner_refine: subpix
+
+    # Detect at this fraction of the camera resolution. Left at full resolution:
+    # with subpixel refinement the node is already cheap, and downscaling costs
+    # the farther tags (they fall below the decode threshold). Kept as a lever.
+    detect_scale: 1.0

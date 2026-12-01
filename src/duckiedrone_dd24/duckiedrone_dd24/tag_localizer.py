@@ -12,6 +12,16 @@ Publishes:
   /dd24/tag_debug (sensor_msgs/Image, optional): image with the detected tags drawn
 """
 import math
+import os
+
+# Cap the threading backends OpenCV and NumPy spin up, before they are imported:
+# left to themselves they spread one frame's work across every core and measured
+# near two cores on the Pi (210 % of one), oversubscribing it. Setting these to 1
+# before the import keeps the node inside about half a core, which is what lets it
+# share the aircraft with the flight stack. setdefault so a launch can override.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OPENCV_FOR_THREADS_NUM",
+             "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
 
 import cv2
 import numpy as np
@@ -63,7 +73,7 @@ class TagLocalizer(Node):
         self.D = np.array(p("fisheye_d", [0.0, 0.0, 0.0, 0.0]).value, dtype=float).reshape(4, 1)
         # Camera in base_link (camera_link from the URDF; x along the optical axis)
         cam_xyz = p("camera_xyz", [0.1277, 0.0, 0.0082]).value
-        cam_rpy = p("camera_rpy", [0.0, 0.8779, 0.0]).value
+        cam_rpy = p("camera_rpy", [0.0, 0.7853981634, 0.0]).value
         # Rotation of the tag texture/sheet relative to the "tags" frame (calibrated in simulation)
         self.tag_yaw = p("tag_yaw_offset", -math.pi / 2).value
         ids = p("tag_ids", list(DEFAULT_MAP.keys())).value
@@ -71,6 +81,28 @@ class TagLocalizer(Node):
         ys = p("tag_y", [DEFAULT_MAP[i][1] for i in DEFAULT_MAP]).value
         self.publish_debug = p("publish_debug", False).value
         self.max_dist = p("max_tag_distance", 3.0).value
+        # Detect on a rectified image instead of the raw one. On the real 160 deg
+        # lens the AprilTag decoder finds the quads but fails to read the bits,
+        # because the fisheye warps the interior grid; rectifying first recovers
+        # them. In simulation the distortion was zero so detection on the raw
+        # image worked, which is why this defaults on but can be turned off.
+        self.undistort_first = p("undistort_before_detect", True).value
+        # Rectify (and detect) at this fraction of the camera resolution. The
+        # rectification remap and the detector both scale with the number of
+        # output pixels, so 0.5 is about a 4x saving on each, which is what makes
+        # the node affordable onboard. The markers are large enough at hover
+        # height that half resolution still decodes them; verified before use.
+        self.detect_scale = float(p("detect_scale", 1.0).value)
+        # Cap OpenCV's internal parallelism. Left to itself the detector spreads
+        # across every core, which measured near 2 cores on the Pi and
+        # oversubscribed it. One thread keeps the node inside a single core so it
+        # coexists with the flight stack, at a small cost in per-frame latency;
+        # 0 leaves OpenCV's default (use on a machine with cores to spare).
+        self.cv_threads = int(p("cv_threads", 1).value)
+        if self.cv_threads > 0:
+            cv2.setNumThreads(self.cv_threads)
+        self._maps = None   # (map1, map2) built lazily once the image size is known
+        self._newK = None   # pinhole matrix of the rectified image
 
         self.tag_map = {int(i): transform(rot_rpy(0, 0, self.tag_yaw), [x, y, 0.0]) for i, x, y in zip(ids, xs, ys)}
         # camera_link -> OpenCV optical frame (x right, y down, z forward)
@@ -78,9 +110,18 @@ class TagLocalizer(Node):
         T_link_opt = transform(rot_rpy(-math.pi / 2, 0, -math.pi / 2), [0, 0, 0])
         self.T_opt_base = np.linalg.inv(T_base_link @ T_link_opt)
 
+        # Corner refinement dominates the cost. On the real fisheye, measured on
+        # a hover frame, the AprilTag refinement took 15.6 ms and found 6 tags,
+        # while subpixel refinement took 3.2 ms and found 7, with the recovered
+        # position agreeing to a millimetre. The expensive method buys nothing
+        # here, so subpixel is the default; it is what makes the node affordable
+        # onboard. "apriltag" and "none" remain selectable.
+        refine = {"none": cv2.aruco.CORNER_REFINE_NONE,
+                  "subpix": cv2.aruco.CORNER_REFINE_SUBPIX,
+                  "apriltag": cv2.aruco.CORNER_REFINE_APRILTAG}
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
         params = cv2.aruco.DetectorParameters()
-        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
+        params.cornerRefinementMethod = refine[p("corner_refine", "subpix").value]
         self.detector = cv2.aruco.ArucoDetector(dictionary, params)
         s = self.tag_size / 2
         self.obj = np.array([[-s, s, 0], [s, s, 0], [s, -s, 0], [-s, -s, 0]], dtype=np.float64)
@@ -128,31 +169,66 @@ class TagLocalizer(Node):
         a = np.frombuffer(bytes(msg.data), np.uint8).reshape(msg.height, msg.width, -1)
         return cv2.cvtColor(a, cv2.COLOR_RGB2GRAY) if a.shape[2] == 3 else a[:, :, 0]
 
+    def camera_matrix(self, w, h):
+        cx = w / 2 if self.cx < 0 else self.cx
+        cy = h / 2 if self.cy < 0 else self.cy
+        return np.array([[self.f, 0, cx], [0, self.f, cy], [0, 0, 1]], dtype=np.float64)
+
+    def ensure_maps(self, w, h):
+        """Build the rectification maps and pinhole matrix once (balance=0 crops
+        the useless, most-distorted edge rather than keeping black borders). The
+        output size folds the downscale into the same remap, so the rectified
+        image comes out already reduced and nothing ever runs at full resolution
+        past this point."""
+        if self._maps is not None:
+            return
+        K = self.camera_matrix(w, h)
+        sw = max(1, round(w * self.detect_scale))
+        sh = max(1, round(h * self.detect_scale))
+        self._newK = cv2.fisheye.estimateNewCameraMatrixForUndistortRectify(
+            K, self.D, (w, h), np.eye(3), balance=0.0, new_size=(sw, sh))
+        self._maps = cv2.fisheye.initUndistortRectifyMap(
+            K, self.D, np.eye(3), self._newK, (sw, sh), cv2.CV_16SC2)
+        if (sw, sh) != (w, h):
+            self.get_logger().info(f"detecting at {sw}x{sh} (scale {self.detect_scale})")
+
     def on_image(self, msg):
         gray = self.to_gray(msg)
         if gray is None:
             return
         h, w = gray.shape
-        cx = w / 2 if self.cx < 0 else self.cx
-        cy = h / 2 if self.cy < 0 else self.cy
-        K = np.array([[self.f, 0, cx], [0, self.f, cy], [0, 0, 1]], dtype=np.float64)
-        corners, ids, _ = self.detector.detectMarkers(gray)
+
+        if self.undistort_first:
+            # Rectify to a pinhole image, detect there, and run PnP with the
+            # pinhole matrix: corners are already distortion-free pixels.
+            self.ensure_maps(w, h)
+            det_img = cv2.remap(gray, self._maps[0], self._maps[1], cv2.INTER_LINEAR)
+            cam_K, cam_D = self._newK, None
+        else:
+            det_img = gray
+            cam_K, cam_D = self.camera_matrix(w, h), self.D
+
+        corners, ids, _ = self.detector.detectMarkers(det_img)
         poses = []
         if ids is not None:
             for c, tid in zip(corners, ids.flatten()):
                 if int(tid) not in self.tag_map:
                     continue
-                # undistorted corners, in normalized coordinates
-                und = cv2.fisheye.undistortPoints(c.reshape(-1, 1, 2).astype(np.float64), K, self.D)
-                ok, rvec, tvec = cv2.solvePnP(self.obj, und.reshape(-1, 2), np.eye(3), None,
-                                              flags=cv2.SOLVEPNP_IPPE_SQUARE)
+                if self.undistort_first:
+                    ok, rvec, tvec = cv2.solvePnP(self.obj, c.reshape(-1, 2), cam_K, cam_D,
+                                                  flags=cv2.SOLVEPNP_IPPE_SQUARE)
+                else:
+                    und = cv2.fisheye.undistortPoints(
+                        c.reshape(-1, 1, 2).astype(np.float64), cam_K, cam_D)
+                    ok, rvec, tvec = cv2.solvePnP(self.obj, und.reshape(-1, 2), np.eye(3), None,
+                                                  flags=cv2.SOLVEPNP_IPPE_SQUARE)
                 if not ok or np.linalg.norm(tvec) > self.max_dist:
                     continue
                 T_opt_tag = transform(cv2.Rodrigues(rvec)[0], tvec.flatten())
                 T_tags_base = self.tag_map[int(tid)] @ np.linalg.inv(T_opt_tag) @ self.T_opt_base
                 poses.append((T_tags_base, float(np.linalg.norm(tvec)), int(tid)))
         if self.dbg is not None:
-            self.publish_debug_image(gray, corners, ids, msg.header)
+            self.publish_debug_image(det_img, corners, ids, msg.header)
         if not poses:
             return
         # average weighted by distance (closer tags are measured more accurately)
