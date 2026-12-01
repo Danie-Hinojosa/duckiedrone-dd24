@@ -38,6 +38,10 @@ STEP_M = 0.03       # jump between ToF readings (~30 Hz) treated as a step in th
 STEP_MAX_OFFSET = 0.30  # maximum accumulated compensation [m]
 CRASH_TILT_DEG = 45.0   # crash/flip tilt: immediate forced disarm in any phase
 LAND_TILT_DEG = 25.0    # near the floor (descend/disarm), tilt that means it is tipping over
+VZ_RUNAWAY = 1.0        # [m/s] EKF vertical speed that means a runaway: in good flights it peaked
+                        # at 0.44, so 1.0 is well clear. This guard does NOT use the ToF, so it
+                        # catches a climb the ToF-based checks miss when the ToF loses the floor and
+                        # reads a stuck low value (which once drove a runaway climb into the net).
 LOOP_SLOW_S = 0.15      # a loop iteration this slow (vs 1/RATE_HZ=0.02 s) means the companion
                         # cannot keep up; sustained, it aborts. Matters when the localiser shares
                         # the Pi, where CPU contention is the way the loop degrades.
@@ -367,6 +371,7 @@ class HoverTest:
         lift_ticks = 0
         last_loop = time.monotonic()
         slow_ticks = 0
+        vz_ticks = 0
         self.start_watchdog()
 
         while rclpy.ok():
@@ -393,6 +398,17 @@ class HoverTest:
                     and not force_sent:
                 print(f"FLIP/CRASH: tilt {math.degrees(tilt):.0f}° (h={h_raw:.2f} m) "
                       "-> immediate forced disarm")
+                self.cmd_cli.call_async(CommandLong.Request(command=400, param1=0.0, param2=21196.0))
+                force_sent = True
+                phase, t_phase = "disarm", now
+
+            # --- runaway climb/descent: the ToF-based aborts cannot see this, because they read
+            # the same ToF that lost the floor. The EKF vertical speed can, so cut the motors. ---
+            vz_ticks = (vz_ticks + 1 if (st.armed and phase in ("find_hover", "takeoff", "hold")
+                                         and abs(self.vz) > VZ_RUNAWAY) else 0)
+            if vz_ticks >= 3 and not force_sent:
+                print(f"RUNAWAY: vz={self.vz:+.1f} m/s while ToF reads h={h_raw:.2f} m "
+                      "(ToF likely lost the floor) -> immediate forced disarm")
                 self.cmd_cli.call_async(CommandLong.Request(command=400, param1=0.0, param2=21196.0))
                 force_sent = True
                 phase, t_phase = "disarm", now
