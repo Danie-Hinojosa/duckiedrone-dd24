@@ -106,7 +106,8 @@ def main():
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(4.2, 3.0))
+        plt.rcParams.update({"font.family": "serif", "font.size": 9})
+        fig, ax = plt.subplots(figsize=(3.4, 2.6))
         colors = {"L1": "#1f6fb4", "PD": "#c0392b"}
         for i, mode in enumerate(("PD", "L1")):
             fs = [f for f in flights if f["mode"] == mode]
